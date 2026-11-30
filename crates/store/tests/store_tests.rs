@@ -850,13 +850,13 @@ async fn migrate_applies_exactly_the_expected_version_set() {
     .expect("query _sqlx_migrations");
     versions.sort_unstable();
 
-    // One version per file under crates/store/migrations/, 0001_init.sql .. 0021.
+    // One version per file under crates/store/migrations/, 0001_init.sql .. 0031.
     // Guards against silent version collisions — sqlx keys migrations by version, so a repeated
     // number means only one of the colliding pair actually ran.
+    let expected: Vec<i64> = (1..=31).collect();
     assert_eq!(
-        versions,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21],
-        "expected exactly the twenty-one known migrations to be recorded as applied"
+        versions, expected,
+        "expected exactly the thirty-one known migrations to be recorded as applied"
     );
 }
 
@@ -1207,11 +1207,23 @@ async fn reseal_wallet_leaves_the_row_completely_unchanged_when_the_update_viola
     let wallet_id = fresh_wallet(&store).await;
 
     // Get initial wallet state
-    let before = store.get_wallet(wallet_id).await.expect("get wallet before");
+    let before = store
+        .get_wallet(wallet_id)
+        .await
+        .expect("get wallet before");
     assert_eq!(before.sealed_scheme, Some(1));
-    assert_eq!(before.sealed_ciphertext.as_deref(), Some(b"ciphertext" as &[u8]));
-    assert_eq!(before.sealed_nonce.as_deref(), Some(b"nonce12bytes" as &[u8]));
-    assert_eq!(before.sealed_salt.as_deref(), Some(b"saltsaltsaltsalt" as &[u8]));
+    assert_eq!(
+        before.sealed_ciphertext.as_deref(),
+        Some(b"ciphertext" as &[u8])
+    );
+    assert_eq!(
+        before.sealed_nonce.as_deref(),
+        Some(b"nonce12bytes" as &[u8])
+    );
+    assert_eq!(
+        before.sealed_salt.as_deref(),
+        Some(b"saltsaltsaltsalt" as &[u8])
+    );
 
     // Attempt reseal_wallet with an invalid scheme value (0) that violates the
     // wallets_sealed_scheme_check CHECK constraint (requires sealed_scheme IS NULL OR sealed_scheme >= 1).
@@ -1222,7 +1234,7 @@ async fn reseal_wallet_leaves_the_row_completely_unchanged_when_the_update_viola
             b"new_nonce12byt",
             b"new_saltsaltsaltsalt",
             0, // invalid scheme violating check constraint (0 < 1)
-            1,   // expected old scheme
+            1, // expected old scheme
         )
         .await;
 
@@ -1306,11 +1318,26 @@ async fn migrate_applies_cleanly_from_a_genuinely_empty_database() {
     let tables: std::collections::HashSet<String> = rows.into_iter().map(|r| r.0).collect();
     assert!(tables.contains("wallets"), "wallets table must exist");
     assert!(tables.contains("addresses"), "addresses table must exist");
-    assert!(tables.contains("transactions"), "transactions table must exist");
-    assert!(tables.contains("withdrawals"), "withdrawals table must exist");
-    assert!(tables.contains("webhook_endpoints"), "webhook_endpoints table must exist");
-    assert!(tables.contains("webhook_deliveries"), "webhook_deliveries table must exist");
-    assert!(tables.contains("_sqlx_migrations"), "_sqlx_migrations table must exist");
+    assert!(
+        tables.contains("transactions"),
+        "transactions table must exist"
+    );
+    assert!(
+        tables.contains("withdrawals"),
+        "withdrawals table must exist"
+    );
+    assert!(
+        tables.contains("webhook_endpoints"),
+        "webhook_endpoints table must exist"
+    );
+    assert!(
+        tables.contains("webhook_deliveries"),
+        "webhook_deliveries table must exist"
+    );
+    assert!(
+        tables.contains("_sqlx_migrations"),
+        "_sqlx_migrations table must exist"
+    );
 
     // Close connections to empty database.
     drop(store);
@@ -1321,6 +1348,4 @@ async fn migrate_applies_cleanly_from_a_genuinely_empty_database() {
     ))
     .execute(&base_pool)
     .await;
-}
-
 }

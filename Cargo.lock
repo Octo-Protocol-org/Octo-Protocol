@@ -1748,6 +1748,7 @@ dependencies = [
  "tower",
  "tower-http",
  "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
  "wiremock",
@@ -1800,6 +1801,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "uuid",
  "wiremock",
 ]
@@ -1815,6 +1817,7 @@ dependencies = [
  "octo-crypto",
  "octo-store",
  "sha2",
+ "sqlx",
  "tokio",
  "tracing",
  "tracing-subscriber",

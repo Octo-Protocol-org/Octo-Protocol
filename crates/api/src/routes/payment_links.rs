@@ -76,6 +76,12 @@ pub async fn create_payment_link(
         )
         .await?;
 
+    // The checkout page sends the payer here after payment: reject anything but http(s),
+    // so a merchant cannot turn a link into a javascript:/data: redirect.
+    if let Some(url) = req.redirect_url.as_deref() {
+        validate_redirect_url(url)?;
+    }
+
     let slug = Uuid::new_v4().simple().to_string()[..10].to_string();
     let link = state
         .store()
@@ -329,10 +335,7 @@ fn check_public_rate_limit(
     window: std::time::Duration,
 ) -> Result<(), ApiError> {
     let ip = crate::rate_limit::client_ip(headers, peer.map(|c| c.0));
-    if state
-        .rate_limiter()
-        .check(&ip, class, limit, window)
-    {
+    if state.rate_limiter().check(&ip, class, limit, window) {
         Ok(())
     } else {
         Err(ApiError::TooManyRequests(
@@ -420,6 +423,11 @@ pub async fn create_payment_intent(
             .filter(|a| *a > 0)
             .ok_or_else(|| ApiError::BadRequest("amount_usdc_stroops is required".into()))?,
     };
+    if amount > MAX_PAYMENT_INTENT_AMOUNT {
+        return Err(ApiError::BadRequest(
+            "amount_usdc_stroops exceeds the maximum payment amount".into(),
+        ));
+    }
 
     // Each intent gets its OWN muxed address, so a landing deposit identifies exactly one payment.
     // Sharing the link's address meant two concurrent payers could be cross-matched.
@@ -683,6 +691,9 @@ pub async fn submit_payment(
     Ok((code, json))
 }
 
+// Unreachable today: `create_payment_link` generates slugs itself, and the public lookup paths
+// match case-insensitively on purpose. Kept for a future caller-supplied-slug field.
+#[allow(dead_code)]
 fn validate_slug(input: &str) -> Result<String, ApiError> {
     let normalized = input.trim().to_lowercase();
 
@@ -691,19 +702,29 @@ fn validate_slug(input: &str) -> Result<String, ApiError> {
     }
 
     if normalized.len() < 3 {
-        return Err(ApiError::BadRequest("slug must be at least 3 characters long".into()));
+        return Err(ApiError::BadRequest(
+            "slug must be at least 3 characters long".into(),
+        ));
     }
 
     if normalized.len() > 64 {
-        return Err(ApiError::BadRequest("slug must be at most 64 characters long".into()));
+        return Err(ApiError::BadRequest(
+            "slug must be at most 64 characters long".into(),
+        ));
     }
 
     let reserved = ["api", "admin", "health"];
     if reserved.contains(&normalized.as_str()) {
-        return Err(ApiError::BadRequest(format!("slug '{}' is reserved", normalized)));
+        return Err(ApiError::BadRequest(format!(
+            "slug '{}' is reserved",
+            normalized
+        )));
     }
 
-    if !normalized.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
+    if !normalized
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    {
         return Err(ApiError::BadRequest(
             "slug must contain only lowercase letters, digits, and hyphens".into(),
         ));
@@ -852,13 +873,6 @@ mod tests_issue_254 {
     }
 
     #[test]
-    fn validate_amount_positive() {
-        assert!(1 > 0);
-        assert!(100_000 > 0);
-        assert!(MAX_PAYMENT_INTENT_AMOUNT > 0);
-    }
-
-    #[test]
     fn validate_amount_within_bounds() {
         let amount = 1_000_000_000;
         assert!(amount > 0 && amount <= MAX_PAYMENT_INTENT_AMOUNT);
@@ -875,66 +889,7 @@ mod tests_issue_254 {
         let amount = MAX_PAYMENT_INTENT_AMOUNT;
         assert!(amount == MAX_PAYMENT_INTENT_AMOUNT);
     }
-
-    #[test]
-    fn validate_amount_rejects_zero_or_negative() {
-        assert!(!(0 > 0));
-        assert!(!(-1 > 0));
-        assert!(!(-1_000_000 > 0));
-    }
 }
-
-fn validate_slug(input: &str) -> Result<String, ApiError> {
-    let normalized = input.trim().to_lowercase();
-
-    if normalized.is_empty() {
-        return Err(ApiError::BadRequest("slug cannot be empty".into()));
-    }
-
-    if normalized.len() < 3 {
-        return Err(ApiError::BadRequest("slug must be at least 3 characters long".into()));
-    }
-
-    if normalized.len() > 64 {
-        return Err(ApiError::BadRequest("slug must be at most 64 characters long".into()));
-    }
-
-    let reserved = ["api", "admin", "health"];
-    if reserved.contains(&normalized.as_str()) {
-        return Err(ApiError::BadRequest(format!("slug '{}' is reserved", normalized)));
-    }
-
-    if !normalized.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
-        return Err(ApiError::BadRequest(
-            "slug must contain only lowercase letters, digits, and hyphens".into(),
-        ));
-    }
-
-    Ok(normalized)
-}
-
-fn validate_redirect_url(url: &str) -> Result<(), ApiError> {
-    if url.is_empty() {
-        return Ok(());
-    }
-
-    match url::Url::parse(url) {
-        Ok(parsed) => {
-            let scheme = parsed.scheme();
-            if scheme != "http" && scheme != "https" {
-                return Err(ApiError::BadRequest(
-                    "redirect_url must use http:// or https:// scheme".into(),
-                ));
-            }
-            Ok(())
-        }
-        Err(_) => Err(ApiError::BadRequest(
-            "redirect_url must be a valid absolute URL".into(),
-        )),
-    }
-}
-
-const MAX_PAYMENT_INTENT_AMOUNT: i64 = 10_000_000_000;
 
 #[cfg(test)]
 mod tests {
@@ -1040,12 +995,6 @@ mod tests {
     #[test]
     fn payment_intent_amount_cap_constant_is_set() {
         assert_eq!(MAX_PAYMENT_INTENT_AMOUNT, 10_000_000_000);
-    }
-
-    #[test]
-    fn validate_amount_positive() {
-        assert!(1 > 0);
-        assert!(100_000 > 0);
     }
 
     #[test]

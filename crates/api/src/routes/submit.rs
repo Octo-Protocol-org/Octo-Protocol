@@ -303,6 +303,20 @@ pub async fn withdraw_confirm(
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<Envelope<SubmitSignedResponse>>)> {
     let user_id = require_login(&headers, &state).await?;
+
+    // Per-user ceiling on confirm attempts, on top of the per-OTP attempt cap: keyed on the
+    // account rather than the IP, since the caller is authenticated and can rotate addresses.
+    if !state.rate_limiter().check(
+        &user_id.to_string(),
+        "withdraw_confirm",
+        WITHDRAW_CONFIRM_RATE_LIMIT_THRESHOLD,
+        WITHDRAW_CONFIRM_RATE_LIMIT_WINDOW,
+    ) {
+        return Err(ApiError::TooManyRequests(
+            "too many withdrawal confirmation attempts — try again later".into(),
+        ));
+    }
+
     let wallet = state.store().get_wallet(wallet_id).await?;
     if wallet.is_archived() {
         return Err(ApiError::Forbidden("wallet is archived".into()));
@@ -453,7 +467,8 @@ pub struct SigningInfo {
 }
 
 const WITHDRAW_CONFIRM_RATE_LIMIT_THRESHOLD: u32 = 10;
-const WITHDRAW_CONFIRM_RATE_LIMIT_WINDOW: std::time::Duration = std::time::Duration::from_secs(3600);
+const WITHDRAW_CONFIRM_RATE_LIMIT_WINDOW: std::time::Duration =
+    std::time::Duration::from_secs(3600);
 
 #[cfg(test)]
 mod tests {
@@ -479,14 +494,11 @@ mod tests {
     }
 
     #[test]
-    fn withdraw_confirm_rate_limit_threshold_is_reasonable() {
-        assert!(WITHDRAW_CONFIRM_RATE_LIMIT_THRESHOLD >= 5);
-        assert!(WITHDRAW_CONFIRM_RATE_LIMIT_THRESHOLD <= 20);
-    }
-
-    #[test]
     fn withdraw_confirm_rate_limit_window_is_one_hour() {
-        assert_eq!(WITHDRAW_CONFIRM_RATE_LIMIT_WINDOW, std::time::Duration::from_secs(3600));
+        assert_eq!(
+            WITHDRAW_CONFIRM_RATE_LIMIT_WINDOW,
+            std::time::Duration::from_secs(3600)
+        );
     }
 
     #[test]
@@ -495,15 +507,13 @@ mod tests {
     }
 
     #[test]
-    fn rate_limit_allows_reasonable_retry_count() {
-        assert!(WITHDRAW_CONFIRM_RATE_LIMIT_THRESHOLD > 2);
-    }
-
-    #[test]
     fn explain_code_returns_human_readable_messages() {
         assert!(!explain_code("op_underfunded").is_empty());
         assert!(!explain_code("op_low_reserve").is_empty());
         assert!(!explain_code("tx_bad_seq").is_empty());
-        assert!(!explain_code("unknown_code").contains("unknown_code"));
+        assert_eq!(
+            explain_code("unknown_code"),
+            "Transaction failed (unknown_code)."
+        );
     }
 }

@@ -19,8 +19,8 @@ pub use error::StoreError;
 pub use models::{
     Address, ApiKey, AuditLog, DenylistedToken, EmailOtp, GasSponsorshipConfig, NewDeposit,
     NewPaymentLink, NewSponsoredTx, PaymentLink, PaymentLinkPayment, SponsoredTransaction,
-    Transaction, User, Wallet, WebhookDelivery, WebhookEndpoint, WhitelistedAddress, Withdrawal,
-    WithdrawalAllowlistConfig,
+    Transaction, User, Wallet, WebhookDelivery, WebhookDeliveryHealth, WebhookEndpoint,
+    WhitelistedAddress, Withdrawal, WithdrawalAllowlistConfig,
 };
 
 use sqlx::postgres::{PgPool, PgPoolOptions};
@@ -29,10 +29,62 @@ use uuid::Uuid;
 /// Embedded migrations, applied by [`Store::migrate`].
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
+/// Hard ceiling on any list query's `LIMIT`, well above the API's max page (200 + 1 look-ahead).
+pub const MAX_LIST_LIMIT: i64 = 1000;
+
+/// Clamp a caller-supplied `limit` into `0..=MAX_LIST_LIMIT` (a negative LIMIT is a SQL error).
+fn clamp_limit(limit: i64) -> i64 {
+    limit.clamp(0, MAX_LIST_LIMIT)
+}
+
 /// A handle to the database (cloneable; wraps a connection pool).
 #[derive(Clone)]
 pub struct Store {
     pool: PgPool,
+}
+
+/// A wallet row lock held while a gas-tank keypair is provisioned and persisted.
+pub struct GasTankProvision {
+    transaction: sqlx::Transaction<'static, sqlx::Postgres>,
+    wallet: Wallet,
+}
+
+impl GasTankProvision {
+    pub fn wallet(&self) -> &Wallet {
+        &self.wallet
+    }
+
+    /// Persist the provisioned tank and release the row lock on commit.
+    pub async fn set_gas_tank(
+        mut self,
+        gas_tank_account_g: &str,
+        sealed_ciphertext: &[u8],
+        sealed_nonce: &[u8],
+        sealed_salt: &[u8],
+        sealed_scheme: i16,
+    ) -> Result<Wallet, StoreError> {
+        let wallet = sqlx::query_as::<_, Wallet>(
+            r#"
+            UPDATE wallets
+            SET gas_tank_account_g = $2, sealed_ciphertext = $3, sealed_nonce = $4,
+                sealed_salt = $5, sealed_scheme = $6, updated_at = now()
+            WHERE id = $1 AND custody = 'client' AND gas_tank_account_g IS NULL
+            RETURNING *
+            "#,
+        )
+        .bind(self.wallet.id)
+        .bind(gas_tank_account_g)
+        .bind(sealed_ciphertext)
+        .bind(sealed_nonce)
+        .bind(sealed_salt)
+        .bind(sealed_scheme)
+        .fetch_optional(&mut *self.transaction)
+        .await?
+        .ok_or(StoreError::Conflict)?;
+
+        self.transaction.commit().await?;
+        Ok(wallet)
+    }
 }
 
 /// Parameters for creating a server-custody wallet (legacy wallets and gas-tank fee accounts —
@@ -99,6 +151,33 @@ impl Store {
         &self.pool
     }
 
+    /// Ping the database to verify pool reachability (used by the readiness probe).
+    pub async fn ping(&self) -> Result<(), StoreError> {
+        sqlx::query("SELECT 1").execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Mark sponsored transactions stuck in `pending` past `older_than` as failed, so a crash
+    /// mid-submit does not leave budget reserved forever. Returns how many rows were reconciled.
+    pub async fn reconcile_stale_pending_sponsorships(
+        &self,
+        older_than: std::time::Duration,
+    ) -> Result<u64, StoreError> {
+        let result = sqlx::query(
+            r#"
+            UPDATE sponsored_transactions
+            SET status = 'failed', error = COALESCE(error, 'timed out pending confirmation')
+            WHERE status = 'pending'
+              AND created_at < now() - make_interval(secs => $1)
+            "#,
+        )
+        .bind(older_than.as_secs_f64())
+        .execute(&self.pool)
+        .await?;
+
+        Ok(result.rows_affected())
+    }
+
     // --- users ------------------------------------------------------------
 
     /// Create a user. `email` should already be lowercased by the caller. Returns
@@ -162,6 +241,56 @@ impl Store {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    /// Replace a user's password hash and bump `session_epoch`, revoking every issued token.
+    /// Returns the new epoch to embed in the replacement session token.
+    pub async fn change_password(
+        &self,
+        user_id: Uuid,
+        new_password_hash: &str,
+    ) -> Result<i32, StoreError> {
+        sqlx::query_scalar(
+            r#"
+            UPDATE users
+            SET password_hash = $2, session_epoch = session_epoch + 1, updated_at = now()
+            WHERE id = $1
+            RETURNING session_epoch
+            "#,
+        )
+        .bind(user_id)
+        .bind(new_password_hash)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(StoreError::NotFound)
+    }
+
+    /// Set a new password hash after a verified password-reset OTP, bumping `session_epoch` so
+    /// every token issued before the reset stops authenticating. Same revocation semantics as
+    /// [`Store::change_password`]; the caller has already proven control of the account by OTP.
+    pub async fn reset_password(
+        &self,
+        user_id: Uuid,
+        new_password_hash: &str,
+    ) -> Result<i32, StoreError> {
+        self.change_password(user_id, new_password_hash).await
+    }
+
+    /// Change a user's login email after a verified email-change OTP.
+    ///
+    /// The `users.email` unique index is the real guard: another account may have registered the
+    /// address between the OTP being issued and confirmed, which surfaces as
+    /// [`StoreError::Conflict`] rather than silently taking over the login identity.
+    pub async fn update_email(&self, user_id: Uuid, new_email: &str) -> Result<User, StoreError> {
+        sqlx::query_as::<_, User>(
+            "UPDATE users SET email = $2, updated_at = now() WHERE id = $1 RETURNING *",
+        )
+        .bind(user_id)
+        .bind(new_email)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(StoreError::from_sqlx_conflict)?
+        .ok_or(StoreError::NotFound)
     }
 
     // --- email OTP ----------------------------------------------------------
@@ -292,6 +421,26 @@ impl Store {
 
     // --- api keys ---------------------------------------------------------
 
+    /// Create the wallet's first API key. Stores only the hash + display prefix. Atomic on the
+    /// `wallet_id` unique key: [`StoreError::Conflict`] if one already exists, so a racing or
+    /// retried "create" can never silently rotate a live key — use [`Store::upsert_api_key`].
+    pub async fn create_api_key(
+        &self,
+        wallet_id: Uuid,
+        prefix: &str,
+        key_hash: &str,
+    ) -> Result<ApiKey, StoreError> {
+        sqlx::query_as::<_, ApiKey>(
+            "INSERT INTO api_keys (wallet_id, prefix, key_hash) VALUES ($1, $2, $3) RETURNING *",
+        )
+        .bind(wallet_id)
+        .bind(prefix)
+        .bind(key_hash)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(StoreError::from_sqlx_conflict)
+    }
+
     /// Create or replace the wallet's API key (regenerate). Stores only the hash + display prefix.
     pub async fn upsert_api_key(
         &self,
@@ -372,38 +521,49 @@ impl Store {
         .map_err(StoreError::from_sqlx_conflict)
     }
 
-    /// Attach a gas-tank fee account to a client-custody wallet: stores the tank's sealed seed
-    /// and public account. The tank only ever holds fee float — never customer funds.
-    ///
-    /// `sealed_scheme` must be written alongside the seed: the `wallets_gas_tank_has_seed` CHECK
-    /// requires it, and key rotation (`bin/migrate-keys`) needs the tag to know how to open it.
-    pub async fn set_gas_tank(
-        &self,
-        wallet_id: Uuid,
-        gas_tank_account_g: &str,
-        sealed_ciphertext: &[u8],
-        sealed_nonce: &[u8],
-        sealed_salt: &[u8],
-        sealed_scheme: i16,
-    ) -> Result<Wallet, StoreError> {
-        sqlx::query_as::<_, Wallet>(
-            r#"
-            UPDATE wallets
-            SET gas_tank_account_g = $2, sealed_ciphertext = $3, sealed_nonce = $4,
-                sealed_salt = $5, sealed_scheme = $6, updated_at = now()
-            WHERE id = $1 AND custody = 'client' AND gas_tank_account_g IS NULL
-            RETURNING *
-            "#,
+    /// Retire a wallet without losing its history. Idempotent: re-archiving keeps the original
+    /// `archived_at`, so the audit trail records when it was first retired.
+    pub async fn archive_wallet(&self, wallet_id: Uuid) -> Result<(), StoreError> {
+        sqlx::query(
+            "UPDATE wallets SET archived_at = now(), updated_at = now() \
+             WHERE id = $1 AND archived_at IS NULL",
         )
         .bind(wallet_id)
-        .bind(gas_tank_account_g)
-        .bind(sealed_ciphertext)
-        .bind(sealed_nonce)
-        .bind(sealed_salt)
-        .bind(sealed_scheme)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(StoreError::Conflict) // already has a tank, or not a client wallet
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Return an archived wallet to active use. Idempotent on an already-active wallet.
+    pub async fn unarchive_wallet(&self, wallet_id: Uuid) -> Result<(), StoreError> {
+        sqlx::query(
+            "UPDATE wallets SET archived_at = NULL, updated_at = now() \
+             WHERE id = $1 AND archived_at IS NOT NULL",
+        )
+        .bind(wallet_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Take the wallet row lock before a gas-tank keypair is generated, so two concurrent
+    /// requests cannot each provision a tank. Commit with [`GasTankProvision::set_gas_tank`],
+    /// which performs the write on the same transaction that holds the lock.
+    pub async fn lock_gas_tank_provision(
+        &self,
+        wallet_id: Uuid,
+    ) -> Result<GasTankProvision, StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        let wallet = sqlx::query_as::<_, Wallet>("SELECT * FROM wallets WHERE id = $1 FOR UPDATE")
+            .bind(wallet_id)
+            .fetch_optional(&mut *transaction)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+
+        Ok(GasTankProvision {
+            transaction,
+            wallet,
+        })
     }
 
     /// Create a non-custodial wallet: no seed is stored; the server can never sign for it.
@@ -440,11 +600,13 @@ impl Store {
         user_id: Uuid,
         limit: i64,
         before_id: Option<Uuid>,
+        include_archived: bool,
     ) -> Result<Vec<Wallet>, StoreError> {
         let rows = sqlx::query_as::<_, Wallet>(
             r#"
             SELECT * FROM wallets
             WHERE user_id = $1
+              AND ($4 OR archived_at IS NULL)
               AND ($2::uuid IS NULL OR (created_at, id) < (
                   SELECT created_at, id FROM wallets WHERE id = $2
               ))
@@ -455,6 +617,7 @@ impl Store {
         .bind(user_id)
         .bind(before_id)
         .bind(limit)
+        .bind(include_archived)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows)
@@ -516,11 +679,39 @@ impl Store {
         dormant_after_secs: i64,
         dormant_interval_secs: i64,
     ) -> Result<Vec<Wallet>, StoreError> {
+        self.wallets_due_for_poll_page(
+            network,
+            active_after_secs,
+            idle_interval_secs,
+            dormant_after_secs,
+            dormant_interval_secs,
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// One keyset page of [`Store::wallets_due_for_poll`], ordered by `id`, with the exact same
+    /// backoff filter. Pass the last row's id as `after_id` for the next page; `limit = None`
+    /// returns everything. Paging on the unique primary key means no wallet is skipped or
+    /// returned twice across page boundaries within one pass.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn wallets_due_for_poll_page(
+        &self,
+        network: &str,
+        active_after_secs: i64,
+        idle_interval_secs: i64,
+        dormant_after_secs: i64,
+        dormant_interval_secs: i64,
+        limit: Option<i64>,
+        after_id: Option<Uuid>,
+    ) -> Result<Vec<Wallet>, StoreError> {
         let rows = sqlx::query_as::<_, Wallet>(
             r#"
             SELECT w.* FROM wallets w
             LEFT JOIN ingest_cursor c ON c.wallet_id = w.id
             WHERE w.network = $1
+              AND ($6::uuid IS NULL OR w.id > $6)
               -- Never polled, or never saw activity => always due.
               AND (
                 c.last_polled_at IS NULL
@@ -535,7 +726,8 @@ impl Store {
                        ELSE $3
                      END)
               )
-            ORDER BY w.created_at
+            ORDER BY w.id
+            LIMIT $7
             "#,
         )
         .bind(network)
@@ -543,6 +735,8 @@ impl Store {
         .bind(idle_interval_secs as f64)
         .bind(dormant_after_secs as f64)
         .bind(dormant_interval_secs as f64)
+        .bind(after_id)
+        .bind(limit)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows)
@@ -642,6 +836,7 @@ impl Store {
         batch_size: i64,
         after_id: Option<Uuid>,
     ) -> Result<Vec<Wallet>, StoreError> {
+        let batch_size = clamp_limit(batch_size);
         let rows = sqlx::query_as::<_, Wallet>(
             r#"
             SELECT * FROM wallets
@@ -652,6 +847,31 @@ impl Store {
             "#,
         )
         .bind(target_scheme)
+        .bind(after_id)
+        .bind(batch_size)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
+    /// Fetch a page of every server-custody (sealed) wallet, ordered by `id` for resumable
+    /// cursored iteration. Used by the master-key rotation job, which must visit all sealed
+    /// rows regardless of their current scheme tag.
+    pub async fn list_sealed_wallets(
+        &self,
+        batch_size: i64,
+        after_id: Option<Uuid>,
+    ) -> Result<Vec<Wallet>, StoreError> {
+        let batch_size = clamp_limit(batch_size);
+        let rows = sqlx::query_as::<_, Wallet>(
+            r#"
+            SELECT * FROM wallets
+            WHERE sealed_ciphertext IS NOT NULL
+              AND ($1::uuid IS NULL OR id > $1)
+            ORDER BY id
+            LIMIT $2
+            "#,
+        )
         .bind(after_id)
         .bind(batch_size)
         .fetch_all(&self.pool)
@@ -862,20 +1082,23 @@ impl Store {
         &self,
         wallet_id: Uuid,
         limit: i64,
+        direction: Option<&str>,
         before_id: Option<Uuid>,
     ) -> Result<Vec<Transaction>, StoreError> {
         let rows = sqlx::query_as::<_, Transaction>(
             r#"
             SELECT * FROM transactions
             WHERE wallet_id = $1
-              AND ($2::uuid IS NULL OR (created_at, id) < (
-                    SELECT created_at, id FROM transactions WHERE id = $2
+              AND ($2::text IS NULL OR direction = $2)
+              AND ($3::uuid IS NULL OR (created_at, id) < (
+                    SELECT created_at, id FROM transactions WHERE id = $3
                   ))
             ORDER BY created_at DESC, id DESC
-            LIMIT $3
+            LIMIT $4
             "#,
         )
         .bind(wallet_id)
+        .bind(direction)
         .bind(before_id)
         .bind(limit)
         .fetch_all(&self.pool)
@@ -1151,6 +1374,16 @@ impl Store {
         .fetch_one(&self.pool)
         .await
         .map_err(StoreError::from_sqlx_conflict)
+    }
+
+    /// How many addresses this wallet has whitelisted, for the per-wallet cap.
+    pub async fn count_whitelisted_addresses(&self, wallet_id: Uuid) -> Result<i64, StoreError> {
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM whitelisted_addresses WHERE wallet_id = $1")
+                .bind(wallet_id)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(count)
     }
 
     /// List a wallet's whitelisted addresses, newest first.
@@ -1452,40 +1685,50 @@ impl Store {
         Ok(row)
     }
 
+    /// Transition a payment from `pending` to `confirmed`, linking the matched deposit.
+    ///
+    /// **Idempotent:** guarded by `status = 'pending'`, so a repeat call (a reprocessed deposit, a
+    /// retry after a timeout, or a race with the expiry sweep) is a no-op rather than an error.
+    /// Returns `true` only when this call actually flipped the row — callers must dispatch the
+    /// `payment_link.paid` webhook only on `true`, so it fires at most once per payment.
     pub async fn confirm_payment_link_payment(
         &self,
         id: Uuid,
         transaction_id: Uuid,
-    ) -> Result<(), StoreError> {
-        sqlx::query(
+    ) -> Result<bool, StoreError> {
+        let result = sqlx::query(
             r#"
             UPDATE payment_link_payments
             SET status = 'confirmed', transaction_id = $1
-            WHERE id = $2
+            WHERE id = $2 AND status = 'pending'
             "#,
         )
         .bind(transaction_id)
         .bind(id)
         .execute(&self.pool)
         .await?;
-        Ok(())
+        Ok(result.rows_affected() > 0)
     }
 
     /// Record a deposit that landed on this payment's address but for the wrong amount.
     /// `status` must be `"underpaid"` or `"overpaid"` — the transaction is still linked (so the
     /// merchant/payer can see what actually arrived) but the payment is deliberately NOT marked
     /// `confirmed`.
+    ///
+    /// Same `status = 'pending'` idempotency guard as [`Store::confirm_payment_link_payment`]:
+    /// returns `true` only when this call flipped the row, so the mismatch webhook fires once and
+    /// a late deposit can't overwrite an already-settled payment.
     pub async fn mark_payment_link_payment_mismatched(
         &self,
         id: Uuid,
         transaction_id: Uuid,
         status: &str,
-    ) -> Result<(), StoreError> {
-        sqlx::query(
+    ) -> Result<bool, StoreError> {
+        let result = sqlx::query(
             r#"
             UPDATE payment_link_payments
             SET status = $1, transaction_id = $2
-            WHERE id = $3
+            WHERE id = $3 AND status = 'pending'
             "#,
         )
         .bind(status)
@@ -1493,7 +1736,7 @@ impl Store {
         .bind(id)
         .execute(&self.pool)
         .await?;
-        Ok(())
+        Ok(result.rows_affected() > 0)
     }
 
     /// Mark payments still `pending` past a 1-hour deadline as `expired`, returning the rows that
@@ -1774,6 +2017,30 @@ impl Store {
         Ok(found.is_some())
     }
 
+    /// One-round-trip session check: the user still exists at `session_epoch` and the token
+    /// hash is not deny-listed. Used on every authenticated request.
+    pub async fn is_session_valid(
+        &self,
+        token_hash: &str,
+        user_id: Uuid,
+        session_epoch: i32,
+    ) -> Result<bool, StoreError> {
+        let valid: bool = sqlx::query_scalar(
+            r#"
+            SELECT EXISTS (SELECT 1 FROM users WHERE id = $2 AND session_epoch = $3)
+               AND NOT EXISTS (
+                   SELECT 1 FROM token_denylist WHERE token_hash = $1 AND expires_at > now()
+               )
+            "#,
+        )
+        .bind(token_hash)
+        .bind(user_id)
+        .bind(session_epoch)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(valid)
+    }
+
     // --- ingest cursor ----------------------------------------------------
 
     /// Read the saved Horizon paging token for a wallet, if any.
@@ -1844,16 +2111,29 @@ impl Store {
 
     /// Soft delete a webhook endpoint by setting its deleted_at timestamp and deactivating it.
     pub async fn delete_webhook(&self, id: Uuid) -> Result<(), StoreError> {
-        sqlx::query("UPDATE webhook_endpoints SET deleted_at = now(), active = false WHERE id = $1")
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "UPDATE webhook_endpoints SET deleted_at = now(), active = false WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
     /// Soft delete a webhook endpoint (alias for delete_webhook).
     pub async fn delete_webhook_endpoint(&self, id: Uuid) -> Result<(), StoreError> {
         self.delete_webhook(id).await
+    }
+
+    /// How many live (not soft-deleted) webhook endpoints this wallet has, for the per-wallet cap.
+    pub async fn count_webhook_endpoints(&self, wallet_id: Uuid) -> Result<i64, StoreError> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM webhook_endpoints WHERE wallet_id = $1 AND deleted_at IS NULL",
+        )
+        .bind(wallet_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(count)
     }
 
     /// List webhook endpoints for a wallet, optionally including soft-deleted ones.
@@ -1925,7 +2205,50 @@ impl Store {
         Ok(rows)
     }
 
+    /// Delivery-health rollup for every endpoint of `wallet_id`, keyed by endpoint id.
+    ///
+    /// One query rather than two per endpoint, so the webhook list stays O(1) round-trips.
+    /// "Recent" is the last 24 hours — long enough to surface a sustained outage, short enough
+    /// that a fixed endpoint stops looking unhealthy. Endpoints with no deliveries are absent;
+    /// callers fall back to [`WebhookDeliveryHealth::default`].
+    pub async fn wallet_webhook_delivery_health(
+        &self,
+        wallet_id: Uuid,
+    ) -> Result<std::collections::HashMap<Uuid, WebhookDeliveryHealth>, StoreError> {
+        let rows: Vec<(Uuid, i64, Option<chrono::DateTime<chrono::Utc>>)> = sqlx::query_as(
+            r#"
+            SELECT e.id,
+                   count(*) FILTER (
+                       WHERE d.status = 'failed' AND d.created_at > now() - interval '24 hours'
+                   ) AS recent_failure_count,
+                   max(d.created_at) FILTER (WHERE d.status = 'delivered')
+                       AS last_successful_delivery_at
+            FROM webhook_endpoints e
+            JOIN webhook_deliveries d ON d.endpoint_id = e.id
+            WHERE e.wallet_id = $1
+            GROUP BY e.id
+            "#,
+        )
+        .bind(wallet_id)
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|(id, recent_failure_count, last_successful_delivery_at)| {
+                (
+                    id,
+                    WebhookDeliveryHealth {
+                        recent_failure_count,
+                        last_successful_delivery_at,
+                    },
+                )
+            })
+            .collect())
+    }
+
     /// Record a webhook delivery attempt (audit log). Returns the delivery id.
+    #[allow(clippy::too_many_arguments)]
     pub async fn log_webhook_delivery(
         &self,
         endpoint_id: Uuid,
@@ -1934,12 +2257,14 @@ impl Store {
         status: &str,
         attempts: i32,
         response_code: Option<i32>,
+        response_body_snippet: Option<&str>,
     ) -> Result<Uuid, StoreError> {
         let id: Uuid = sqlx::query_scalar(
             r#"
             INSERT INTO webhook_deliveries
-                (endpoint_id, event_type, payload, status, attempts, response_code)
-            VALUES ($1, $2, $3, $4, $5, $6)
+                (endpoint_id, event_type, payload, status, attempts, response_code,
+                 response_body_snippet)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
             RETURNING id
             "#,
         )
@@ -1949,6 +2274,7 @@ impl Store {
         .bind(status)
         .bind(attempts)
         .bind(response_code)
+        .bind(response_body_snippet)
         .fetch_one(&self.pool)
         .await?;
         Ok(id)

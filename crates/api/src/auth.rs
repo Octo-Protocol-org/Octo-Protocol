@@ -170,10 +170,12 @@ fn check_auth_rate_limit(
     peer: Option<std::net::SocketAddr>,
 ) -> Result<(), ApiError> {
     let ip = crate::rate_limit::client_ip(headers, peer);
-    if state
-        .rate_limiter()
-        .check(&ip, "auth", crate::rate_limit::AUTH_RATE_LIMIT, crate::rate_limit::AUTH_RATE_WINDOW)
-    {
+    if state.rate_limiter().check(
+        &ip,
+        "auth",
+        crate::rate_limit::AUTH_RATE_LIMIT,
+        crate::rate_limit::AUTH_RATE_WINDOW,
+    ) {
         Ok(())
     } else {
         Err(ApiError::TooManyRequests(
@@ -547,25 +549,6 @@ pub async fn change_password(
 
     let token = issue_token(state.jwt_secret(), user_id, epoch)?;
 
-    Ok(Envelope::ok(AuthResponse {
-        token,
-        user: UserView {
-            id: user.id,
-            email: user.email,
-            username: user.username,
-        },
-    }))
-}
-
-/// `GET /v1/auth/me` — returns the authenticated user (token required).
-pub async fn me(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> ApiResult<Json<Envelope<UserView>>> {
-    let user_id = authenticate(&headers, &state).await?;
-    let user = state
-        .store()
-        .get_user(user
     Ok(Envelope::ok(AuthResponse {
         token,
         user: UserView {
@@ -1012,7 +995,7 @@ fn issue_token(secret: &[u8], user_id: Uuid, session_epoch: i32) -> Result<Strin
         sub: user_id.to_string(),
         exp: now_secs() + TOKEN_TTL_SECS,
         jti: Uuid::new_v4().to_string(),
-fn issue_token(secret: &[u8], user_id: Uuid, session_epoch: i32) -> Result<String, ApiError> {
+        epoch: session_epoch,
     };
     let payload = serde_json::to_vec(&claims).map_err(|_| ApiError::Internal)?;
     let signing_input = format!("{JWT_HEADER_B64}.{}", b64(&payload));
@@ -1109,17 +1092,8 @@ pub async fn authenticate(
         .is_session_valid(&hash_token(token), user_id, claims.epoch)
         .await
         .map_err(|_| ApiError::Internal)?;
+    // A stale epoch (password reset), a deleted user, or a deny-listed token all fail this.
     if !valid {
-        return Err(ApiError::Unauthorized);
-    }
-
-    // A stale epoch (password reset) or a deleted user revokes the token.
-    let epoch = state
-        .store()
-        .get_session_epoch(user_id)
-        .await
-        .map_err(|_| ApiError::Internal)?;
-    if epoch != Some(claims.ep) {
         return Err(ApiError::Unauthorized);
     }
 
@@ -1211,7 +1185,7 @@ mod tests {
             sub: user_id.to_string(),
             exp,
             jti: Uuid::new_v4().to_string(),
-            exp: 0,
+            epoch: 0,
         };
         let payload = serde_json::to_vec(&claims).expect("Claims always serialize");
         let signing_input = format!("{JWT_HEADER_B64}.{}", b64(&payload));
@@ -1305,7 +1279,7 @@ mod tests {
         assert!(result
             .unwrap_err()
             .to_lowercase()
-            .contains("minimum length"));
+            .contains("at least 32 bytes"));
     }
 
     #[test]
@@ -1315,7 +1289,7 @@ mod tests {
         assert!(result
             .unwrap_err()
             .to_lowercase()
-            .contains("minimum length"));
+            .contains("at least 32 bytes"));
 
         let result = validate_jwt_secret(b"31-byte-secret-still-too-shor");
         assert!(result.is_err());
@@ -1323,7 +1297,7 @@ mod tests {
 
     #[test]
     fn validate_jwt_secret_accepts_32_byte_secret() {
-        let result = validate_jwt_secret(b"exactly-32-byte-secret-for-hmac");
+        let result = validate_jwt_secret(b"exactly-32-bytes-secret-for-hmac");
         assert!(result.is_ok());
 
         let result = validate_jwt_secret(b"more-than-32-bytes-is-also-fine!!");
@@ -1332,7 +1306,9 @@ mod tests {
 
     #[test]
     fn update_username_rejects_reserved_names() {
-        let reserved = ["admin", "root", "support", "official", "octo", "system", "me", "api"];
+        let reserved = [
+            "admin", "root", "support", "official", "octo", "system", "me", "api",
+        ];
         for name in reserved.iter() {
             let result = validate_username(Some(name.to_string()));
             assert!(
@@ -1377,11 +1353,10 @@ mod tests {
         };
         let result = validate(creds);
         assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .message
-            .to_lowercase()
-            .contains("password must be"));
+        assert!(matches!(
+            result.unwrap_err(),
+            ApiError::BadRequest(m) if m.to_lowercase().contains("password must be")
+        ));
     }
 
     #[test]
@@ -1405,11 +1380,10 @@ mod tests {
         };
         let result = validate(creds);
         assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .message
-            .to_lowercase()
-            .contains("valid email"));
+        assert!(matches!(
+            result.unwrap_err(),
+            ApiError::BadRequest(m) if m.to_lowercase().contains("valid email")
+        ));
 
         let creds = Credentials {
             email: Some("a@b".to_string()),
@@ -1422,10 +1396,13 @@ mod tests {
     #[test]
     fn token_includes_unique_jti_to_prevent_collision() {
         let user_id = Uuid::new_v4();
-        let token1 = issue_token(SECRET, user_id).expect("issue_token should succeed");
-        let token2 = issue_token(SECRET, user_id).expect("issue_token should succeed");
+        let token1 = issue_token(SECRET, user_id, 0).expect("issue_token should succeed");
+        let token2 = issue_token(SECRET, user_id, 0).expect("issue_token should succeed");
 
-        assert_ne!(token1, token2, "tokens for same user issued in quick succession should differ");
+        assert_ne!(
+            token1, token2,
+            "tokens for same user issued in quick succession should differ"
+        );
 
         let claims1 = verify_token(SECRET, &token1).expect("token1 should verify");
         let claims2 = verify_token(SECRET, &token2).expect("token2 should verify");
@@ -1442,7 +1419,7 @@ mod tests {
     #[test]
     fn token_expires_after_ttl() {
         let user_id = Uuid::new_v4();
-        let token = issue_token(SECRET, user_id).expect("issue_token should succeed");
+        let token = issue_token(SECRET, user_id, 0).expect("issue_token should succeed");
         let claims = verify_token(SECRET, &token).expect("token should verify");
 
         let now = now_secs();
@@ -1450,7 +1427,7 @@ mod tests {
 
         assert!(ttl_secs > 0, "token should have positive TTL");
         assert!(
-            ttl_secs >= 7 * 24 * 60 * 60 - 1 && ttl_secs <= 7 * 24 * 60 * 60 + 1,
+            (7 * 24 * 60 * 60 - 1..=7 * 24 * 60 * 60 + 1).contains(&ttl_secs),
             "token TTL should be 7 days (within ±1 second for timing variance)"
         );
     }
@@ -1465,11 +1442,7 @@ mod tests {
             hash1, hash2,
             "hashing the same token should produce the same hash"
         );
-        assert_eq!(
-            hash1.len(),
-            64,
-            "SHA-256 hex should be 64 characters"
-        );
+        assert_eq!(hash1.len(), 64, "SHA-256 hex should be 64 characters");
     }
 
     #[test]
@@ -1496,7 +1469,7 @@ mod tests {
     #[test]
     fn verify_token_rejects_tokens_signed_with_different_secret() {
         let user_id = Uuid::new_v4();
-        let token = issue_token(SECRET, user_id).expect("issue_token should succeed");
+        let token = issue_token(SECRET, user_id, 0).expect("issue_token should succeed");
 
         let other_secret = b"different-secret-at-least-32-bytes-long!";
         assert!(verify_token(other_secret, &token).is_none());

@@ -112,8 +112,15 @@ impl From<octo_wallet_core::WalletError> for ApiError {
             W::StaleSequence => ApiError::StaleSequence(
                 "Stale sequence number — refresh signing info and rebuild the transaction.".into(),
             ),
-            ),
-            W::KeyDerivation | W::Signing | W::SeedDecryption => ApiError::Internal,
+            // The phrase is well-formed but derives a different account — a user-correctable
+            // mistake, and saying so leaks nothing about the seed itself.
+            W::MnemonicAccountMismatch => {
+                ApiError::BadRequest("recovery phrase does not match this wallet".into())
+            }
+            // A wrong-length seed means a corrupt stored record, not bad client input.
+            W::InvalidSeedLength | W::KeyDerivation | W::Signing | W::SeedDecryption => {
+                ApiError::Internal
+            }
         }
     }
 }
