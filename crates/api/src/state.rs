@@ -145,8 +145,8 @@ impl AppState {
     pub fn with_public_api_url(mut self, url: Option<&str>) -> Result<Self, &'static str> {
         let host = url
             .map(|url| {
-                let parsed = url::Url::parse(url)
-                    .map_err(|_| "PUBLIC_API_URL must be an absolute URL")?;
+                let parsed =
+                    url::Url::parse(url).map_err(|_| "PUBLIC_API_URL must be an absolute URL")?;
                 if !matches!(parsed.scheme(), "http" | "https") {
                     return Err("PUBLIC_API_URL must use http or https");
                 }
@@ -256,7 +256,6 @@ impl AppState {
             .as_deref()
             .into_iter()
             .chain(std::iter::once(&*self.inner.master_key))
-    }
     }
 
     pub fn jwt_secret(&self) -> &[u8] {

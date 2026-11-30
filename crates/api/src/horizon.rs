@@ -434,11 +434,15 @@ impl Horizon {
                     span.record("outcome", "tx_failed");
                 }
             }
-            Err(ResilienceError::Circuit) => span.record("outcome", "circuit_open"),
-            Err(ResilienceError::Exhausted(FetchError::TxRejected)) => {
-                span.record("outcome", "rejected")
+            Err(ResilienceError::Circuit) => {
+                span.record("outcome", "circuit_open");
             }
-            Err(ResilienceError::Exhausted(_)) => span.record("outcome", "failure"),
+            Err(ResilienceError::Exhausted(FetchError::TxRejected)) => {
+                span.record("outcome", "rejected");
+            }
+            Err(ResilienceError::Exhausted(_)) => {
+                span.record("outcome", "failure");
+            }
         };
 
         match result {
@@ -634,12 +638,20 @@ mod tests {
                 _id: &tracing::span::Id,
                 _ctx: tracing_subscriber::layer::Context<'_, S>,
             ) {
-                self.0.lock().unwrap().push(attrs.metadata().name().to_string());
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(attrs.metadata().name().to_string());
             }
         }
 
+        // Installed globally, not per-thread: tracing caches each callsite's `Interest` the first
+        // time it is reached, and a reach from a concurrently running test (which has no
+        // subscriber) caches it as disabled for good. Setting the global default rebuilds that
+        // cache, so this assertion does not depend on which test touched the span first.
         let subscriber = tracing_subscriber::registry().with(SpanRecorder(spans_clone));
-        let _guard = tracing::subscriber::set_default(subscriber);
+        tracing::subscriber::set_global_default(subscriber)
+            .expect("only this test installs a global subscriber");
 
         let base_url = hanging_server().await;
         let horizon = Horizon {
@@ -656,15 +668,24 @@ mod tests {
         };
 
         let _ = horizon.balances("GABCDEFGHIJKLMNOPQRSTUVWXYZ").await;
-        let _ = horizon.account_sequence("GABCDEFGHIJKLMNOPQRSTUVWXYZ").await;
+        let _ = horizon
+            .account_sequence("GABCDEFGHIJKLMNOPQRSTUVWXYZ")
+            .await;
         let _ = horizon.submit_transaction("AAAA").await;
         let _ = friendbot_fund("http://127.0.0.1:1", "GABCDEFGHIJKLMNOPQRSTUVWXYZ").await;
 
         let spans = recorded_spans.lock().unwrap().clone();
-        assert!(spans.contains(&"horizon_balances".to_string()));
-        assert!(spans.contains(&"horizon_account_sequence".to_string()));
-        assert!(spans.contains(&"horizon_account_info".to_string()));
-        assert!(spans.contains(&"horizon_submit_transaction".to_string()));
-        assert!(spans.contains(&"horizon_friendbot_fund".to_string()));
+        for expected in [
+            "horizon_balances",
+            "horizon_account_sequence",
+            "horizon_account_info",
+            "horizon_submit_transaction",
+            "horizon_friendbot_fund",
+        ] {
+            assert!(
+                spans.iter().any(|s| s == expected),
+                "missing span {expected:?}; recorded: {spans:?}"
+            );
+        }
     }
 }

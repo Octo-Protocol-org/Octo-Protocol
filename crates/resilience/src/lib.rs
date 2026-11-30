@@ -96,7 +96,11 @@ impl RetryPolicy {
             base * self.multiplier.powi(exponent)
         };
         // Clamp before any further arithmetic; a NaN (bad multiplier) backs off fully.
-        let capped = if exp.is_nan() { max } else { exp.clamp(0.0, max) };
+        let capped = if exp.is_nan() {
+            max
+        } else {
+            exp.clamp(0.0, max)
+        };
         // Simple pseudo-jitter: use the attempt index as a cheap entropy source.
         // In production this is fine — the goal is just to spread bursts out, not
         // to be cryptographically random.
@@ -119,9 +123,13 @@ impl RetryPolicy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CbState {
     Closed,
-    Open { opened_at: Instant },
+    Open {
+        opened_at: Instant,
+    },
     /// A single probe is in flight; it was claimed at `probe_started`.
-    HalfOpen { probe_started: Instant },
+    HalfOpen {
+        probe_started: Instant,
+    },
 }
 
 /// Shared, thread-safe circuit-breaker state.

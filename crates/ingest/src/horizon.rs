@@ -258,7 +258,10 @@ mod tests {
                 _id: &tracing::span::Id,
                 _ctx: tracing_subscriber::layer::Context<'_, S>,
             ) {
-                self.0.lock().unwrap().push(attrs.metadata().name().to_string());
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(attrs.metadata().name().to_string());
             }
         }
 
@@ -266,7 +269,9 @@ mod tests {
         let _guard = tracing::subscriber::set_default(subscriber);
 
         let client = HorizonPayments::new("http://127.0.0.1:1");
-        let _ = client.payments_after("GABCDEFGHIJKLMNOPQRSTUVWXYZ", None, 10).await;
+        let _ = client
+            .payments_after("GABCDEFGHIJKLMNOPQRSTUVWXYZ", None, 10)
+            .await;
 
         let spans = recorded_spans.lock().unwrap().clone();
         assert!(spans.contains(&"horizon_payments_after".to_string()));

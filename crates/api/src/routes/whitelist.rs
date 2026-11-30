@@ -131,6 +131,9 @@ pub async fn list_addresses(
     Ok(Envelope::ok(rows.into_iter().map(Into::into).collect()))
 }
 
+/// Most addresses one wallet may keep on its withdrawal allowlist.
+const MAX_WHITELISTED_ADDRESSES_PER_WALLET: i64 = 50;
+
 #[derive(Debug, Default, Deserialize)]
 pub struct AddWhitelistedAddressRequest {
     pub address: Option<String>,
@@ -144,7 +147,7 @@ pub async fn add_address(
     headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<Envelope<WhitelistedAddressView>>)> {
-    owned_wallet(&state, &headers, wallet_id).await?;
+    let wallet = owned_wallet(&state, &headers, wallet_id).await?;
     let req: AddWhitelistedAddressRequest = parse_optional(&body)?;
     let raw_address = req
         .address
@@ -157,10 +160,39 @@ pub async fn add_address(
     let base_address = octo_wallet_core::to_base_account(&raw_address)
         .map_err(|_| ApiError::BadRequest("address must be a valid G... or M... address".into()))?;
 
+    // Bound the allowlist per wallet: it is read on every withdrawal, so an unbounded list is a
+    // cheap way for one account to slow every send. Counting then inserting can overshoot by a
+    // request or two under concurrency; the cap is a resource guard, not a security boundary.
+    let existing = state
+        .store()
+        .count_whitelisted_addresses(wallet_id)
+        .await
+        .map_err(|_| ApiError::Internal)?;
+    if existing >= MAX_WHITELISTED_ADDRESSES_PER_WALLET {
+        return Err(ApiError::BadRequest(format!(
+            "whitelisted address limit reached ({MAX_WHITELISTED_ADDRESSES_PER_WALLET} per wallet);              remove one before adding another"
+        )));
+    }
+
     let row = state
         .store()
         .add_whitelisted_address(wallet_id, &base_address, req.label.as_deref())
         .await?;
+
+    // The allowlist decides where funds may leave to, so every change to it belongs in the
+    // audit trail — the address is the user's own data, not a secret.
+    if let Some(user_id) = wallet.user_id {
+        crate::audit::record(
+            &state,
+            user_id,
+            "added a withdrawal allowlist address",
+            crate::audit::category::ADDRESS,
+            Some(&base_address),
+            &headers,
+        )
+        .await;
+    }
+
     let (code, json) = Envelope::created(row.into());
     Ok((code, json))
 }
@@ -171,10 +203,23 @@ pub async fn remove_address(
     Path((wallet_id, entry_id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
 ) -> ApiResult<Json<Envelope<serde_json::Value>>> {
-    owned_wallet(&state, &headers, wallet_id).await?;
+    let wallet = owned_wallet(&state, &headers, wallet_id).await?;
     state
         .store()
         .remove_whitelisted_address(wallet_id, entry_id)
         .await?;
+
+    if let Some(user_id) = wallet.user_id {
+        crate::audit::record(
+            &state,
+            user_id,
+            "removed a withdrawal allowlist address",
+            crate::audit::category::ADDRESS,
+            Some(&entry_id.to_string()),
+            &headers,
+        )
+        .await;
+    }
+
     Ok(Envelope::ok(serde_json::json!({ "removed": true })))
 }

@@ -500,10 +500,11 @@ pub fn decode_envelope_strict(
     use base64::Engine;
     use stellar_base::xdr::{TransactionEnvelope, XDRDeserialize, XDRSerialize};
 
+    let trimmed = b64.trim();
     let raw = base64::engine::general_purpose::STANDARD
-        .decode(b64.trim())
+        .decode(trimmed)
         .map_err(|_| WalletError::InvalidXdr)?;
-    let env = TransactionEnvelope::from_xdr(&raw).map_err(|_| WalletError::InvalidXdr)?;
+    let env = TransactionEnvelope::from_xdr_base64(trimmed).map_err(|_| WalletError::InvalidXdr)?;
     let encoded = env.xdr_bytes().map_err(|_| WalletError::InvalidXdr)?;
     if encoded.len() != raw.len() {
         return Err(WalletError::InvalidXdr);
@@ -576,11 +577,23 @@ mod tests {
 
     #[test]
     fn parse_accepts_every_canonical_network_string() {
-        assert_eq!(StellarNetwork::parse("mainnet"), Some(StellarNetwork::Public));
-        assert_eq!(StellarNetwork::parse("public"), Some(StellarNetwork::Public));
-        assert_eq!(StellarNetwork::parse("testnet"), Some(StellarNetwork::Testnet));
+        assert_eq!(
+            StellarNetwork::parse("mainnet"),
+            Some(StellarNetwork::Public)
+        );
+        assert_eq!(
+            StellarNetwork::parse("public"),
+            Some(StellarNetwork::Public)
+        );
+        assert_eq!(
+            StellarNetwork::parse("testnet"),
+            Some(StellarNetwork::Testnet)
+        );
         assert_eq!(StellarNetwork::parse("test"), Some(StellarNetwork::Testnet));
-        assert_eq!(StellarNetwork::parse("standalone"), Some(StellarNetwork::Standalone));
+        assert_eq!(
+            StellarNetwork::parse("standalone"),
+            Some(StellarNetwork::Standalone)
+        );
     }
 
     #[test]
@@ -937,8 +950,7 @@ mod tests {
         )
         .unwrap();
         let envelope =
-            stellar_base::xdr::TransactionEnvelope::from_xdr_base64(&signed.envelope_xdr)
-                .unwrap();
+            stellar_base::xdr::TransactionEnvelope::from_xdr_base64(&signed.envelope_xdr).unwrap();
 
         match envelope {
             stellar_base::xdr::TransactionEnvelope::Tx(envelope) => assert!(matches!(
@@ -1431,7 +1443,8 @@ mod tests {
     }
 
     #[test]
-    fn sign_payment_zeroizes_seed_bytes_even_when_the_xdr_construction_step_fails_after_decryption() {
+    fn sign_payment_zeroizes_seed_bytes_even_when_the_xdr_construction_step_fails_after_decryption()
+    {
         let (mk, sealed) = sealed_vector_seed(StellarNetwork::Testnet);
         // An invalid destination triggers an error after seed decryption and derivation,
         // confirming that the decrypted seed wrapped in Zeroizing is dropped and zeroized on error.
@@ -1457,7 +1470,8 @@ mod tests {
             sequence: 1,
         };
         let res = sign_change_trust(&mk, &sealed, StellarNetwork::Testnet, 0, &req);
-        assert!(matches!(res, Err(WalletError::InvalidAddress)));
+        // The issuer here is valid; it is the over-long asset code that is rejected.
+        assert!(matches!(res, Err(WalletError::InvalidAssetCode)));
     }
 
     #[test]

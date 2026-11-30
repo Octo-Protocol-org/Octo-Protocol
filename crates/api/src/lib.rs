@@ -20,8 +20,8 @@ pub use state::AppState;
 
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::header::HeaderName;
-use axum::http::StatusCode;
 use axum::http::HeaderValue;
+use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
@@ -60,7 +60,9 @@ pub async fn request_id_middleware(mut req: Request, next: Next) -> Response {
 
     // Attach request ID header to response.
     if let Ok(val) = HeaderValue::from_str(&request_id) {
-        response.headers_mut().insert(REQUEST_ID_HEADER.clone(), val);
+        response
+            .headers_mut()
+            .insert(REQUEST_ID_HEADER.clone(), val);
     }
 
     response
@@ -129,12 +131,17 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::wallets::wallet_challenge),
         )
         .route("/v1/wallets/:id", get(routes::wallets::get_wallet))
-        .route("/v1/wallets/:id/archive", patch(routes::wallets::archive_wallet))
-        .route("/v1/wallets/:id/unarchive", patch(routes::wallets::unarchive_wallet))
+        .route(
+            "/v1/wallets/:id/archive",
+            patch(routes::wallets::archive_wallet),
+        )
+        .route(
+            "/v1/wallets/:id/unarchive",
+            patch(routes::wallets::unarchive_wallet),
+        )
         .route(
             "/v1/wallets/:id/balances",
-            get(routes::wallets::get_balances)
-                .layer(middleware::from_fn(outbound_route_timeout)),
+            get(routes::wallets::get_balances).layer(middleware::from_fn(outbound_route_timeout)),
         )
         .route(
             "/v1/wallets/:id/transactions",
@@ -266,7 +273,10 @@ async fn outbound_route_timeout(req: Request, next: Next) -> Response {
     match tokio::time::timeout(OUTBOUND_ROUTE_TIMEOUT, next.run(req)).await {
         Ok(resp) => resp,
         Err(_) => {
-            tracing::warn!(timeout_secs = OUTBOUND_ROUTE_TIMEOUT.as_secs(), "route timed out");
+            tracing::warn!(
+                timeout_secs = OUTBOUND_ROUTE_TIMEOUT.as_secs(),
+                "route timed out"
+            );
             ApiError::GatewayTimeout("upstream did not respond in time; please retry".into())
                 .into_response()
         }

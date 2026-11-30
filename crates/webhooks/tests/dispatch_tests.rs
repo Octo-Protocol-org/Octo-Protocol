@@ -100,7 +100,11 @@ fn event() -> Event {
 }
 
 async fn only_delivery(h: &Harness) -> WebhookDelivery {
-    let mut rows = h.store.list_webhook_deliveries(h.endpoint_id, 10).await.unwrap();
+    let mut rows = h
+        .store
+        .list_webhook_deliveries(h.endpoint_id, 10)
+        .await
+        .unwrap();
     assert_eq!(rows.len(), 1, "exactly one log row per dispatch");
     rows.remove(0)
 }
@@ -155,8 +159,11 @@ async fn dispatch_gives_up_after_the_configured_attempt_count_and_logs_failure()
 
 #[tokio::test]
 async fn dispatch_records_the_response_status_on_failure() {
-    let Some(h) = harness(vec![(StatusCode::UNPROCESSABLE_ENTITY, "missing field `id`".into())])
-        .await
+    let Some(h) = harness(vec![(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "missing field `id`".into(),
+    )])
+    .await
     else {
         eprintln!("SKIPPED: set DATABASE_URL");
         return;
@@ -165,7 +172,10 @@ async fn dispatch_records_the_response_status_on_failure() {
     let d = only_delivery(&h).await;
     assert_eq!(d.status, "failed");
     assert_eq!(d.response_code, Some(422));
-    assert_eq!(d.response_body_snippet.as_deref(), Some("missing field `id`"));
+    assert_eq!(
+        d.response_body_snippet.as_deref(),
+        Some("missing field `id`")
+    );
 }
 
 #[tokio::test]
@@ -183,8 +193,11 @@ async fn dispatch_truncates_an_oversized_response_body_before_storing_it() {
 
 #[tokio::test]
 async fn dispatch_never_stores_an_echoed_secret_in_the_snippet() {
-    let Some(h) = harness(vec![(StatusCode::BAD_REQUEST, "you sent dispatch-secret".into())])
-        .await
+    let Some(h) = harness(vec![(
+        StatusCode::BAD_REQUEST,
+        "you sent dispatch-secret".into(),
+    )])
+    .await
     else {
         eprintln!("SKIPPED: set DATABASE_URL");
         return;

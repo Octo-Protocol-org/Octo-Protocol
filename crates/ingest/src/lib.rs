@@ -649,7 +649,8 @@ impl Supervisor {
 
     /// Run forever: every `interval`, poll all wallets on this network once.
     pub async fn run(self, interval: Duration, page_limit: u32) {
-        self.run_until_cancelled(interval, page_limit, CancellationToken::new()).await;
+        self.run_until_cancelled(interval, page_limit, CancellationToken::new())
+            .await;
     }
 
     /// Like [`Supervisor::run`], but returns once `shutdown` is cancelled.
@@ -693,58 +694,6 @@ impl Supervisor {
         // of the shared concurrency budget. Paged by id so memory doesn't scale with wallet count.
         let semaphore = Arc::new(tokio::sync::Semaphore::new(Self::MAX_CONCURRENT_POLLS));
         let mut tasks = tokio::task::JoinSet::new();
-        let mut task_wallets = HashMap::new();
-
-        for w in wallets {
-            let wallet_id = w.id;
-            let store = self.store.clone();
-            let store_for_mark = self.store.clone();
-            let horizon_url = self.horizon_url.clone();
-            let webhooks = self.webhooks.clone();
-            let tracker = self.tracker.clone();
-            let retry = self.retry.clone();
-            let circuit = self.circuit.clone();
-            let semaphore = semaphore.clone();
-            let task_id = tasks.spawn(async move {
-                // Held for the duration of this wallet's poll; bounds how many Horizon requests
-                // are in flight at once without limiting how many wallets we *queue*.
-                let _permit = semaphore.acquire_owned().await;
-                let ingestor = Ingestor::new_with_resilience(
-                    store,
-                    &horizon_url,
-                    w.id,
-                    w.stellar_account_g.clone(),
-                    retry,
-                    circuit,
-                )
-                .with_webhooks(webhooks)
-                .with_tracker(tracker);
-                // Drain a backlog page by page; each page persists its own cursor (crash-safe).
-                let mut total = 0;
-                let mut result = Ok(0);
-                for _ in 0..Self::MAX_PAGES_PER_TICK {
-                    let page = ingestor.poll_once(page_limit).await;
-                    // Record the attempt regardless of outcome, so a wallet whose polls keep
-                    // failing still backs off instead of being retried at full rate forever.
-                    let _ = store_for_mark.mark_polled(w.id).await;
-                    match page {
-                        Ok(n) => {
-                            total += n;
-                            result = Ok(total);
-                            if !page_was_full(n, page_limit) {
-                                break;
-                            }
-                        }
-                        Err(e) => {
-                            result = Err(e);
-                            break;
-                        }
-                    }
-                }
-                (w.id, result)
-            });
-            task_wallets.insert(task_id.id(), wallet_id);
-        }
 
         let mut total = 0;
         let mut after_id = None;
@@ -785,23 +734,6 @@ impl Supervisor {
                 if let Some(joined) = tasks.join_next().await {
                     total += Self::tally(joined);
                 }
-            }
-        }
-
-        while let Some(joined) = tasks.join_next().await {
-            total += Self::tally(joined);
-        }
-        match fetch_error {
-            Some(e) => Err(e.into()),
-            None => Ok(total),
-        }
-    }
-
-    /// Queue one wallet's poll on `tasks`, gated by the shared concurrency `semaphore`.
-    fn spawn_poll(
-        &self,
-        tasks: &mut tokio::task::JoinSet<(Uuid, Result<usize, IngestError>)>,
-        semaphore: &Arc<tokio::sync::Semaphore>,
             }
         }
 
@@ -1121,7 +1053,8 @@ mod tests {
             ]
         ) {
             if let Some(idx) = operation_index_from_toid(&input) {
-                prop_assert!(idx >= 0 && idx <= i32::MAX);
+                // The upper bound is i32::MAX by construction; non-negativity is the real claim.
+                prop_assert!(idx >= 0);
             }
         }
     }

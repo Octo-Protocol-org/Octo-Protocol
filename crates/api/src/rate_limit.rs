@@ -97,10 +97,13 @@ mod tests {
     #[test]
     fn window_resets_after_expiry() {
         let rl = RateLimiter::default();
-        let window = Duration::from_millis(30);
+        // Generous relative to the work between the two calls below: with a 30ms window, a
+        // scheduling hiccup under a loaded test run could expire the window before the second
+        // check ran, flipping the "still limited" assertion.
+        let window = Duration::from_millis(500);
         assert!(rl.check("1.2.3.4", "test", 1, window));
         assert!(!rl.check("1.2.3.4", "test", 1, window));
-        std::thread::sleep(Duration::from_millis(40));
+        std::thread::sleep(window + Duration::from_millis(100));
         assert!(rl.check("1.2.3.4", "test", 1, window));
     }
 
