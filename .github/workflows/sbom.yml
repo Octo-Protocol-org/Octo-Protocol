@@ -25,7 +25,7 @@ jobs:
           toolchain: 1.84.1
 
       # Prebuilt, checksum-verified binary: `cargo install` would hit the 1.84.1 toolchain pin.
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-cyclonedx@0.5.9
 
