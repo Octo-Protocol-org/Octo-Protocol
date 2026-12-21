@@ -1920,7 +1920,7 @@ dependencies = [
  "num-integer",
  "num-iter",
  "num-traits",
- "rand 0.8.6",
+ "rand 0.8.8",
  "smallvec",
  "zeroize",
 ]
@@ -2028,7 +2028,7 @@ dependencies = [
  "octo-store",
  "octo-wallet-core",
  "octo-webhooks",
- "rand 0.8.6",
+ "rand 0.8.8",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -2056,7 +2056,7 @@ dependencies = [
  "aes-gcm",
  "hex",
  "hkdf",
- "rand 0.8.6",
+ "rand 0.8.8",
  "sha2",
  "thiserror 2.0.18",
  "zeroize",
@@ -2069,7 +2069,7 @@ dependencies = [
  "chrono",
  "hex",
  "octo-resilience",
- "rand 0.8.6",
+ "rand 0.8.8",
  "reqwest 0.12.28",
  "serde_json",
  "sha2",
@@ -2164,7 +2164,7 @@ name = "octo-resilience"
 version = "0.1.0"
 dependencies = [
  "proptest",
- "rand 0.8.6",
+ "rand 0.8.8",
  "tokio",
  "tokio-util",
  "tracing",
@@ -2240,7 +2240,7 @@ dependencies = [
  "hex",
  "octo-crypto",
  "proptest",
- "rand 0.8.6",
+ "rand 0.8.8",
  "serde",
  "serde_json",
  "sha2",
@@ -2589,9 +2589,9 @@ checksum = "dc33ff2d4973d518d823d61aa239014831e521c75da58e3df4840d3f47749d09"
 
 [[package]]
 name = "rand"
-version = "0.8.6"
+version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ca0ecfa931c29007047d1bc58e623ab12e5590e8c7cc53200d5202b69266d8a"
+checksum = "e058c7de0b26af77780c769414d6257830bb240f3c38477dbc2c16e5f54d6d4c"
 dependencies = [
  "libc",
  "rand_chacha 0.3.1",
@@ -2920,7 +2920,7 @@ dependencies = [
  "borsh",
  "bytes",
  "num-traits",
- "rand 0.8.6",
+ "rand 0.8.8",
  "rkyv",
  "serde",
  "serde_json",
@@ -3473,7 +3473,7 @@ dependencies = [
  "memchr",
  "once_cell",
  "percent-encoding",
- "rand 0.8.6",
+ "rand 0.8.8",
  "rsa",
  "serde",
  "sha1",
@@ -3513,7 +3513,7 @@ dependencies = [
  "md-5",
  "memchr",
  "once_cell",
- "rand 0.8.6",
+ "rand 0.8.8",
  "serde",
  "serde_json",
  "sha2",
@@ -3576,7 +3576,7 @@ dependencies = [
  "num-bigint",
  "num-rational",
  "num-traits",
- "rand 0.8.6",
+ "rand 0.8.8",
  "rust_decimal",
  "serde",
  "serde_json",
@@ -3775,7 +3775,7 @@ dependencies = [
  "hmac",
  "once_cell",
  "pbkdf2 0.11.0",
- "rand 0.8.6",
+ "rand 0.8.8",
  "rustc-hash 1.1.0",
  "sha2",
  "thiserror 1.0.69",
@@ -3792,7 +3792,7 @@ checksum = "a30fd743a02bf35236f6faf99adb03089bb77e91c998dac2c2ad76bb424f668c"
 dependencies = [
  "once_cell",
  "pbkdf2 0.12.2",
- "rand 0.8.6",
+ "rand 0.8.8",
  "rustc-hash 1.1.0",
  "sha2",
  "thiserror 1.0.69",
