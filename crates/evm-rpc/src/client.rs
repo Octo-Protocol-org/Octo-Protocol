@@ -685,6 +685,26 @@ mod tests {
     }
 
     #[test]
+    fn parse_hex_quantity_edge_cases() {
+        let cases = [
+            ("", "missing 0x prefix"),
+            ("0x", "empty hex quantity"),
+            ("0X", "empty hex quantity"),
+            (
+                "0x10000000000000000000000000000000000000000000000000000000000000000",
+                "invalid hex quantity",
+            ),
+        ];
+        for (input, expected) in cases {
+            let err = parse_u256_hex(input).unwrap_err();
+            match err {
+                EvmRpcError::InvalidHex(msg) => assert!(msg.contains(expected), "{msg}"),
+                other => panic!("expected InvalidHex for {input:?}, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn caip2_parsing() {
         assert_eq!(parse_caip2_chain_id("eip155:1").unwrap(), U256::one());
         assert!(parse_caip2_chain_id("solana:1").is_err());
