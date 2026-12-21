@@ -129,7 +129,7 @@ jobs:
           shared-cache: true
 
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-llvm-cov
 
@@ -255,7 +255,7 @@ jobs:
 
       - name: Install cargo-mutants
         if: steps.gate.outputs.run == 'true'
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-mutants
 
@@ -343,7 +343,7 @@ jobs:
       # `cargo install cargo-audit`, which picks up the 1.84.1 pin in rust-toolchain.toml and
       # fails, because a current cargo-audit needs rustc 1.88+. Installing a prebuilt binary
       # sidesteps the toolchain entirely — the scan reads Cargo.lock and compiles nothing.
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-audit
       # Invoked directly rather than as `cargo audit`, so the pinned cargo shim is not involved.
