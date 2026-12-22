@@ -6,7 +6,7 @@
 
 **Stellar-native master-wallet infrastructure** — Wallet-as-a-Service for stablecoins.
 
-[![CI](https://github.com/Octo-Protocol-org/Octo-Protocol/actions/workflows/ci.yml/badge.svg)](https://github.com/Octo-Protocol-org/Octo-Protocol/actions/workflows/ci.yml)
+[![CI](https://github.com/maisamariwanta4-bit/Octo-Protocol/actions/workflows/ci.yml/badge.svg)](https://github.com/maisamariwanta4-bit/Octo-Protocol/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 
 </div>
