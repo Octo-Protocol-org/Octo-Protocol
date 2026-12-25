@@ -18,7 +18,7 @@
 //! ## Derivation path and the non-hardened warning
 //!
 //! Keys are derived at `m/44'/60'/0'/0/{index}` (BIP-44, coin type 60 for Ethereum).
-//! Unlike Stellar's all-hardened SEP-0005 path (`m/44'/148'/index'`), the **last two
+//! Unlike Stellar's all-hardened SEP-0005 path (`m/44'/148'/{index}'`), the **last two
 //! levels of the EVM path are non-hardened**.
 //!
 //! This is what allows xpub-based address derivation (a watch-only xpub can enumerate
@@ -45,6 +45,7 @@
 //! implementation. Sources are cited in the relevant test modules.
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![deny(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 #![cfg_attr(

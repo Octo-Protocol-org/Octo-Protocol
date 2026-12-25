@@ -1,3 +1,5 @@
+//! Error types for EVM core operations.
+
 use thiserror::Error;
 
 /// Errors produced by the `evm-core` crate.
